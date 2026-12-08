@@ -1,0 +1,72 @@
+const host = document.getElementById("host");
+const dot = document.getElementById("dot");
+const label = document.getElementById("label");
+const sentence = document.getElementById("sentence");
+const exclude = document.getElementById("exclude");
+const excludeLabel = document.getElementById("excludeLabel");
+const toggle = document.getElementById("toggle");
+const snapshot = document.getElementById("snapshot");
+const snapshotBg = document.getElementById("snapshotBg");
+const settings = document.getElementById("settings");
+
+let tabId;
+
+function describe({ kind, reason, rule, idleMinutes: n }) {
+  if (kind === "live") return ["On", `Freezes after ${n} ${n === 1 ? "minute" : "minutes"} without input.`];
+  if (kind === "frozen") return ["Frozen", "Nothing new is loading. Click the page to resume."];
+  if (kind === "snapshotted") return ["Snapshotted", "Unloaded to save memory. Click the page to reload."];
+  return {
+    excluded: ["Off", `${rule} is on your never-freeze list.`],
+    pinned: ["Off", "Pinned tabs are never frozen. You can change this in Settings."],
+    audible: ["Off", "Tabs playing sound are never frozen."],
+    unsupported: ["Not available", "Firefox doesn't let add-ons run on this page."],
+    reload: ["Not active yet", "Reload to enable freeze, or snapshot now to free memory."],
+  }[reason];
+}
+
+function render(status) {
+  host.textContent = status.host || "This page";
+  dot.dataset.kind = status.kind;
+  [label.textContent, sentence.textContent] = describe(status);
+
+  const showSwitch = status.host !== "" && status.reason !== "unsupported";
+  excludeLabel.hidden = exclude.hidden = !showSwitch;
+  exclude.checked = status.rule !== null;
+  excludeLabel.lastElementChild.textContent = `Never freeze ${status.rule ?? status.siteKey}`;
+
+  toggle.hidden = status.reason === "unsupported" || status.reason === "reload";
+  if (status.kind === "snapshotted") toggle.textContent = "Reload page";
+  else if (status.kind === "frozen") toggle.textContent = "Resume";
+  else toggle.textContent = "Freeze now";
+
+  snapshot.hidden = status.reason === "unsupported" || status.kind === "snapshotted";
+  if (status.snapshotBackgroundCount !== undefined) {
+    const n = status.snapshotBackgroundCount;
+    snapshotBg.textContent = n === 0
+      ? "No eligible background tabs"
+      : `Snapshotted ${n} ${n === 1 ? "tab" : "tabs"}`;
+  }
+}
+
+async function send(message) {
+  exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = true;
+  try {
+    render(await browser.runtime.sendMessage({ ...message, tabId }));
+  } finally {
+    exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = false;
+  }
+}
+
+exclude.addEventListener("change", () => send({ type: "setExcluded", excluded: exclude.checked }));
+toggle.addEventListener("click", () => send({ type: "toggleFreeze" }));
+snapshot.addEventListener("click", () => send({ type: "snapshotNow" }));
+snapshotBg.addEventListener("click", () => send({ type: "snapshotBackground" }));
+settings.addEventListener("click", () => {
+  browser.runtime.openOptionsPage();
+  window.close();
+});
+
+browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+  tabId = tab.id;
+  return send({ type: "getStatus" });
+});

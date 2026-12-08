@@ -1,0 +1,16 @@
+{
+  "name": "idle-tab-freeze-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node e2e.mjs ext ../idle-tab-freeze",
+    "control": "node e2e.mjs control",
+    "realtime": "node e2e.mjs realtime ../idle-tab-freeze",
+    "status": "node status-e2e.mjs ../idle-tab-freeze",
+    "snapshot": "node snapshot-e2e.mjs ../idle-tab-freeze"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.0.0",
+    "ws": "^8.18.0"
+  }
+}

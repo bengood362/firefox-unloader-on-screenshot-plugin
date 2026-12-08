@@ -1,0 +1,280 @@
+import puppeteer from 'puppeteer-core';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const srcDir = path.resolve(process.argv[2] ?? '../idle-tab-freeze');
+const shotsDir = process.argv[3];
+const here = path.dirname(new URL(import.meta.url).pathname);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const srv = http.createServer((req, res) => {
+  const p = new URL(req.url, 'http://x').pathname;
+  res.setHeader('cache-control', 'no-store');
+  res.setHeader('content-type', 'text/html');
+  if (p === '/plain.html') return res.end(fs.readFileSync(path.join(here, 'site', 'plain.html')));
+  res.statusCode = 404;
+  res.end('nope');
+}).listen(0);
+const port = srv.address().port;
+const url = host => `http://${host}:${port}/plain.html`;
+
+const build = path.join(here, 'status-build');
+fs.rmSync(build, { recursive: true, force: true });
+fs.cpSync(srcDir, build, { recursive: true });
+fs.appendFileSync(path.join(build, 'background.js'), fs.readFileSync(path.join(here, 'test-hook.js'), 'utf8'));
+fs.copyFileSync(path.join(here, 'test-bridge.js'), path.join(build, 'test-bridge.js'));
+const manifest = JSON.parse(fs.readFileSync(path.join(build, 'manifest.json'), 'utf8'));
+manifest.content_scripts.push({ matches: ['http://127.0.0.1/*', 'http://*.localhost/*'], js: ['test-bridge.js'], run_at: 'document_start' });
+fs.writeFileSync(path.join(build, 'manifest.json'), JSON.stringify(manifest, null, 2));
+
+const results = [];
+const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail: JSON.stringify(detail) });
+
+const colorScheme = process.env.SCHEME === 'dark' ? 0 : 1;
+const browser = await puppeteer.launch({
+  browser: 'firefox',
+  executablePath: '/Applications/Firefox.app/Contents/MacOS/firefox',
+  headless: !process.env.HEADED,
+  env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
+  extraPrefsFirefox: { 'layout.css.prefers-color-scheme.content-override': colorScheme, 'media.autoplay.default': 0 },
+});
+const bidi = browser.connection;
+const chromeCtx = (await bidi.send('browsingContext.getTree', { 'moz:scope': 'chrome' })).result.contexts.find(c => c.url === 'chrome://browser/content/browser.xhtml').context;
+const inChrome = async (fn, ...args) => {
+  const r = await bidi.send('script.callFunction', { functionDeclaration: fn.toString(), arguments: args.map(value => ({ type: 'string', value })), target: { context: chromeCtx }, awaitPromise: true });
+  if (r.result.type === 'exception') throw new Error(r.result.exceptionDetails.text);
+  return JSON.parse(r.result.result.value);
+};
+const WIDGET = 'idle-tab-freeze_local-browser-action';
+const toolbar = () => inChrome(async widget => {
+  // In a covered window Firefox left the button stale until something painted it, so paint first.
+  await window.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, 1, 1), 1, 'white');
+  const b = document.querySelector(`#${widget} .unified-extensions-item-action-button`);
+  return JSON.stringify({ area: CustomizableUI.getPlacementOfWidget(widget)?.area, badge: b?.getAttribute('badge') || '', tip: b?.getAttribute('tooltiptext') });
+}, WIDGET);
+const clickToolbarButton = async () => {
+  const { x, y } = await inChrome(widget => {
+    const r = document.querySelector(`#${widget} .unified-extensions-item-action-button`).getBoundingClientRect();
+    return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+  }, WIDGET);
+  await bidi.send('input.performActions', { context: chromeCtx, actions: [{ type: 'pointer', id: 'toolbar-mouse', parameters: { pointerType: 'mouse' },
+    actions: [{ type: 'pointerMove', x, y }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] });
+};
+const ask = (page, req) => page.evaluate(r => window.ask(r), req);
+const status = async (page, extra = {}) => ask(page, { __test: { type: 'getStatus', ...extra } });
+const send = (page, type, extra = {}) => ask(page, { __test: { type, ...extra } });
+const ticksMoving = async page => {
+  const a = await page.evaluate(() => window.ticks);
+  await sleep(600);
+  return (await page.evaluate(() => window.ticks)) > a;
+};
+const strip = s => ({ kind: s.status.kind, reason: s.status.reason, rule: s.status.rule, siteKey: s.status.siteKey, badge: s.badge });
+
+try {
+  const [pre] = await browser.pages();
+  await pre.goto(url('127.0.0.1') + '?pre');
+  await browser.installExtension(build);
+
+  const a = await browser.newPage();
+  await a.goto(url('127.0.0.1'));
+  await sleep(300);
+
+  let s = await status(a);
+  check('live site: kind live, no badge', s.status?.kind === 'live' && s.status.reason === null && s.badge === '' && s.status.idleMinutes === 15 && s.status.host === '127.0.0.1', s);
+
+  const tabs = await ask(a, { __testTabs: true });
+  const preTab = tabs.find(t => t.url.endsWith('?pre'));
+  const preBadge = await ask(a, { __testBadge: { tabId: preTab.id } });
+  s = await status(a, { tabId: preTab.id });
+  check('tab open before install: off/reload, badge off from startup probe', s.status?.kind === 'off' && s.status.reason === 'reload' && preBadge === 'off', { preBadge, ...strip(s) });
+  s = await send(a, 'toggleFreeze', { tabId: preTab.id });
+  const preTicks = await pre.evaluate(() => window.ticks);
+  await sleep(2500);
+  const preTicksAfter = await pre.evaluate(() => window.ticks);
+  check('freeze request on pre-install tab is refused, background page keeps running', s.status?.kind === 'off' && s.status.reason === 'reload' && s.badge === 'off' && preTicksAfter > preTicks, { ...strip(s), ticks: [preTicks, preTicksAfter] });
+  await pre.reload();
+  await sleep(500);
+  s = await status(a, { tabId: preTab.id });
+  check('reloading the pre-install tab turns it on', s.status?.kind === 'live' && s.badge === '', strip(s));
+  await a.bringToFront();
+
+  s = await send(a, 'setExcluded', { excluded: true });
+  check('exclude site: off/excluded with off badge', s.status?.kind === 'off' && s.status.reason === 'excluded' && s.status.rule === '127.0.0.1' && s.badge === 'off', strip(s));
+
+  await a.reload();
+  await sleep(500);
+  s = await status(a);
+  check('excluded badge survives reload', s.status?.reason === 'excluded' && s.badge === 'off', strip(s));
+
+  s = await send(a, 'toggleFreeze');
+  check('manual freeze on excluded site: frozen, zz badge, page stops', s.status?.kind === 'frozen' && s.badge === 'zz' && !(await ticksMoving(a)), strip(s));
+
+  await a.mouse.click(30, 30);
+  await sleep(500);
+  s = await status(a);
+  check('click thaws back to off/excluded badge, page runs', s.status?.kind === 'off' && s.badge === 'off' && (await ticksMoving(a)), strip(s));
+
+  s = await send(a, 'setExcluded', { excluded: false });
+  check('un-exclude: live, badge cleared', s.status?.kind === 'live' && s.status.rule === null && s.badge === '', strip(s));
+
+  s = await send(a, 'toggleFreeze');
+  const frozenBadge = s.badge;
+  s = await send(a, 'setExcluded', { excluded: true });
+  check('excluding a frozen tab thaws it', frozenBadge === 'zz' && s.status?.kind === 'off' && s.status.reason === 'excluded' && s.badge === 'off' && (await ticksMoving(a)), { frozenBadge, ...strip(s) });
+  await send(a, 'setExcluded', { excluded: false });
+
+  await ask(a, { __testPin: { pinned: true } });
+  await sleep(300);
+  s = await status(a);
+  check('pinned tab: off/pinned badge', s.status?.reason === 'pinned' && s.badge === 'off', strip(s));
+  await ask(a, { __testPin: { pinned: false } });
+  await sleep(300);
+  s = await status(a);
+  check('unpinned: live again', s.status?.kind === 'live' && s.badge === '', strip(s));
+
+  const blank = await browser.newPage();
+  await a.bringToFront();
+  const blankTab = (await ask(a, { __testTabs: true })).find(t => t.url === 'about:blank');
+  s = await status(a, { tabId: blankTab.id });
+  check('about:blank: off/unsupported badge', s.status?.reason === 'unsupported' && s.badge === 'off', strip(s));
+  await blank.close();
+
+  let www, app;
+  try {
+    www = await browser.newPage();
+    await www.goto(url('www.localhost'));
+    app = await browser.newPage();
+    await app.goto(url('app.localhost'));
+  } catch (err) {
+    check('subdomain hosts reachable', false, String(err).split('\n')[0]);
+  }
+  if (app) {
+    await www.bringToFront();
+    s = await send(www, 'setExcluded', { excluded: true });
+    check('www. stripped when excluding', s.status?.rule === 'localhost' && s.status.siteKey === 'localhost', strip(s));
+    await app.bringToFront();
+    s = await status(app);
+    check('subdomain covered by parent rule', s.status?.reason === 'excluded' && s.status.rule === 'localhost' && s.badge === 'off', strip(s));
+    s = await send(app, 'setExcluded', { excluded: false });
+    const wwwTab = (await ask(app, { __testTabs: true })).find(t => t.url.includes('www.localhost'));
+    const wwwBadge = await ask(app, { __testBadge: { tabId: wwwTab.id } });
+    check('un-excluding from subdomain removes parent rule and clears other tabs', s.status?.kind === 'live' && s.status.rule === null && wwwBadge === '', { ...strip(s), wwwBadge });
+    await www.close();
+    await app.close();
+  }
+
+  await a.bringToFront();
+  await a.click('#static');
+  await a.evaluate(() => window.audio());
+  let audible = false;
+  for (let i = 0; i < 20 && !audible; i++) {
+    await sleep(250);
+    audible = (await ask(a, { __testTabs: true })).find(t => t.url === url('127.0.0.1'))?.audible;
+  }
+  s = await status(a);
+  check('tab playing sound: off/audible badge', audible && s.status?.reason === 'audible' && s.badge === 'off', { audible, ...strip(s) });
+  await a.reload();
+  await sleep(500);
+
+  const target = url('127.0.0.1') + '?target';
+  const tgt = await browser.newPage();
+  await tgt.goto(target);
+  await tgt.bringToFront();
+  await sleep(300);
+  const tgtId = (await ask(tgt, { __testTabs: true })).find(t => t.url === target).id;
+  const spoof = await ask(tgt, { type: 'setExcluded', tabId: tgtId, excluded: true });
+  const spoofSnap = await ask(tgt, { type: 'snapshotNow', tabId: tgtId });
+  const spoofWake = await ask(tgt, { type: 'wakeSnapshot', snapId: 'fake', url: 'https://example.com' });
+  s = await status(tgt);
+  check('content script sending popup or wake messages gets no reply and changes nothing',
+    spoof === undefined && spoofSnap === undefined && spoofWake === undefined && s.status?.kind === 'live' && s.status.rule === null,
+    { spoof, spoofSnap, spoofWake, ...strip(s) });
+
+  const popup = click => ask(a, { __testPopup: { click } });
+  const until = async (read, pred) => { let v; for (let i = 0; i < 30; i++) { v = await read(); if (pred(v)) return v; await sleep(100); } return v; };
+  const shot = async name => {
+    if (!shotsDir) return;
+    const pngs = await inChrome(async widget => {
+      const toPng = bmp => { const c = document.createElementNS('http://www.w3.org/1999/xhtml', 'canvas'); c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0); return c.toDataURL('image/png'); };
+      const bar = document.getElementById('nav-bar').getBoundingClientRect();
+      const left = Math.max(0, document.getElementById(widget).getBoundingClientRect().right - 420);
+      const pngs = { toolbar: toPng(await window.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(left, 0, window.innerWidth - left, bar.bottom), window.devicePixelRatio, 'white')) };
+      const pb = document.querySelector('browser.webextension-popup-browser');
+      if (pb) { const r = pb.getBoundingClientRect(); pngs.popup = toPng(await pb.browsingContext.currentWindowGlobal.drawSnapshot(new DOMRect(0, 0, r.width, r.height), window.devicePixelRatio, 'white')); }
+      return JSON.stringify(pngs);
+    }, WIDGET);
+    for (const [kind, png] of Object.entries(pngs)) fs.writeFileSync(path.join(shotsDir, `${kind}-${name}-${process.env.SCHEME ?? 'light'}.png`), Buffer.from(png.split(',')[1], 'base64'));
+  };
+
+  let t = await until(toolbar, t => t.tip?.includes('freezes after'));
+  check('button is placed on the toolbar, not in the Extensions menu', t.area === 'nav-bar', t);
+  await clickToolbarButton();
+  let v = await until(popup, v => v?.label === 'On');
+  check('clicking the toolbar button opens the real popup: On, switch, Freeze now',
+    t.badge === '' && t.tip === 'Idle Tab Freeze: freezes after 15 min without input' && v?.url.startsWith('moz-extension://') && v.host === '127.0.0.1' && v.label === 'On'
+      && v.sentence === 'Freezes after 15 minutes without input.' && v.excludeLabel === 'Never freeze 127.0.0.1' && v.excludeChecked === false && v.excludeShown && v.toggle === 'Freeze now' && v.toggleShown, { ...v, toolbar: t });
+  await shot('live');
+
+  await popup('exclude');
+  v = await until(popup, v => v?.label === 'Off');
+  t = await until(toolbar, t => t.badge === 'off' && t.tip?.includes('excluded'));
+  check('popup switch excludes site: Off, toolbar badge off, tooltip names the reason',
+    v.sentence === '127.0.0.1 is on your never-freeze list.' && v.excludeChecked === true && t.badge === 'off' && t.tip === 'Idle Tab Freeze: off for this tab (excluded site)', { ...v, toolbar: t });
+  await shot('off');
+
+  await popup('exclude');
+  await until(popup, v => v?.label === 'On');
+  await popup('toggle');
+  v = await until(popup, v => v?.label === 'Frozen');
+  t = await until(toolbar, t => t.badge === 'zz' && t.tip?.includes('frozen'));
+  const tgtTicks = await tgt.evaluate(() => window.ticks);
+  await sleep(600);
+  const tgtStopped = (await tgt.evaluate(() => window.ticks)) === tgtTicks;
+  const shields = () => tgt.evaluate(() => document.querySelectorAll('idle-tab-freeze-shield').length);
+  const shieldsFrozen = await shields();
+  check('popup Freeze now: Frozen, Resume button, toolbar badge zz, target page stops',
+    v.sentence === 'Nothing new is loading. Click the page to resume.' && v.toggle === 'Resume' && t.badge === 'zz'
+      && t.tip === 'Idle Tab Freeze: frozen. Click the page to resume.' && tgtStopped && shieldsFrozen === 1, { ...v, toolbar: t, tgtStopped, shieldsFrozen });
+  await shot('frozen');
+
+  await popup('toggle');
+  v = await until(popup, v => v?.label === 'On');
+  t = await until(toolbar, t => t.badge === '' && t.tip?.includes('freezes after'));
+  const shieldsResumed = await shields();
+  check('popup Resume: back to On, toolbar badge cleared, shield removed', v.toggle === 'Freeze now' && t.badge === '' && shieldsResumed === 0, { ...v, toolbar: t, shieldsResumed });
+
+  await popup('snapshot');
+  v = await until(popup, v => v?.label === 'Snapshotted');
+  t = await until(toolbar, t => t.badge === 'img' && t.tip?.includes('unloaded snapshot'));
+  const snapKeysNow = await ask(a, { __testSnapKeys: true });
+  const tgtTabSnap = (await ask(a, { __testTabs: true })).find(tab => tab.id === tgtId);
+  check('popup Snapshot & unload: Snapshotted, Reload page button, img badge, moz-extension snapshot URL',
+    v?.host === '127.0.0.1' && v.sentence === 'Unloaded to save memory. Click the page to reload.' && v.toggle === 'Reload page'
+      && v.snapshotShown === false && t.badge === 'img' && tgtTabSnap?.url.includes('/snapshot.html#') && snapKeysNow.length === 1,
+    { ...v, toolbar: t, snapUrl: tgtTabSnap?.url.replace(/^moz-extension:\/\/[^/]+/, 'moz-extension://<uuid>'), snapKeysNow });
+  await shot('snapshotted');
+
+  await popup('toggle');
+  v = await until(popup, v => v?.label === 'On');
+  t = await until(toolbar, t => t.badge === '' && t.tip?.includes('freezes after'));
+  const tgtTabReloaded = await until(async () => (await ask(a, { __testTabs: true })).find(tab => tab.id === tgtId), tab => tab?.url === target);
+  const snapKeysAfter = await ask(a, { __testSnapKeys: true });
+  check('popup Reload page: restores original URL, back to On, clears img badge and snapshot storage',
+    v?.toggle === 'Freeze now' && v.snapshotShown === true && t.badge === '' && tgtTabReloaded?.url === target && snapKeysAfter.length === 0,
+    { ...v, toolbar: t, reloadedUrl: tgtTabReloaded?.url, snapKeysAfter });
+} catch (err) {
+  check('harness ran to completion', false, String(err.stack ?? err).split('\n').slice(0, 3).join(' | '));
+} finally {
+  await browser.close();
+  srv.close();
+  fs.rmSync(build, { recursive: true, force: true });
+}
+
+let failed = 0;
+for (const r of results) {
+  if (!r.ok) failed++;
+  console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}\n      ${r.detail}`);
+}
+console.log(`\nstatus: ${results.length - failed}/${results.length} passed`);
+process.exit(failed ? 1 : 0);

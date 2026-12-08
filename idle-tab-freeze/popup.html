@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Idle Tab Freeze</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #15141a;
+      --muted: #5b5b66;
+      --live: #12a150;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #2b2a33;
+        --fg: #fbfbfe;
+        --muted: #bfbfc9;
+        --live: #54d98c;
+      }
+    }
+    [hidden] { display: none !important; }
+    body {
+      font: 14px/1.5 system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      margin: 0;
+      padding: 16px;
+      width: 280px;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    #host { font-weight: 600; overflow-wrap: anywhere; }
+    .status { display: flex; gap: 8px; align-items: flex-start; }
+    .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; background: #8f8f9d; }
+    .dot[data-kind="frozen"] { background: #0a84ff; }
+    .dot[data-kind="snapshotted"] { background: #0b9994; }
+    .dot[data-kind="live"] { background: var(--live); }
+    #label { font-weight: 700; }
+    #sentence { color: var(--muted); font-size: 13px; }
+    .switch { display: flex; align-items: center; gap: 8px; }
+    .actions { display: flex; flex-direction: column; gap: 8px; }
+    button {
+      font: inherit;
+      color: inherit;
+      padding: 6px 8px;
+      border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+      border-radius: 4px;
+      background: color-mix(in srgb, currentColor 5%, transparent);
+    }
+    button:disabled { opacity: 0.5; }
+    #settings {
+      align-self: flex-start;
+      padding: 0;
+      border: 0;
+      background: none;
+      color: var(--muted);
+      font-size: 12px;
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div id="host"></div>
+  <div class="status">
+    <span id="dot" class="dot"></span>
+    <div>
+      <div id="label"></div>
+      <div id="sentence"></div>
+    </div>
+  </div>
+  <label id="excludeLabel" class="switch" hidden><input id="exclude" type="checkbox" hidden><span></span></label>
+  <div class="actions">
+    <button id="toggle" type="button" hidden></button>
+    <button id="snapshot" type="button" hidden>Snapshot &amp; unload</button>
+    <button id="snapshotBg" type="button">Snapshot all background tabs</button>
+  </div>
+  <button id="settings" type="button">Settings</button>
+  <script src="popup.js"></script>
+</body>
+</html>

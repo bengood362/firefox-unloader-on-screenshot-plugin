@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Idle Tab Freeze options</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font: 14px/1.5 system-ui, sans-serif;
+      margin: 0;
+      padding: 16px;
+      max-width: 34rem;
+    }
+    label { display: block; font-weight: 600; margin-bottom: 4px; }
+    .field { margin-bottom: 20px; }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .row label { margin: 0; }
+    .hint { margin: 4px 0 0; opacity: 0.7; font-size: 12px; }
+    input[type="number"] { width: 6rem; }
+    input[type="number"], textarea {
+      font: inherit;
+      padding: 6px 8px;
+      border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+      border-radius: 4px;
+      background: color-mix(in srgb, currentColor 5%, transparent);
+      color: inherit;
+    }
+    textarea { width: 100%; box-sizing: border-box; resize: vertical; font-family: ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <div class="field">
+    <label for="idleMinutes">Freeze a tab after N minutes without input</label>
+    <input id="idleMinutes" type="number" min="1" step="1" value="15">
+  </div>
+  <div class="field">
+    <label for="unloadMinutes">Snapshot &amp; unload after N more minutes frozen</label>
+    <input id="unloadMinutes" type="number" min="0" step="1" value="60">
+    <p class="hint">Captures a screenshot and closes the page process to free memory. Set to 0 to disable.</p>
+  </div>
+  <div class="field">
+    <div class="row">
+      <input id="skipPinned" type="checkbox" checked>
+      <label for="skipPinned">Never freeze pinned tabs</label>
+    </div>
+  </div>
+  <div class="field">
+    <div class="row">
+      <input id="skipDirtyForms" type="checkbox" checked>
+      <label for="skipDirtyForms">Skip snapshot if the tab has typed form text</label>
+    </div>
+    <p class="hint">Keeps unsent drafts frozen in memory instead of unloading them.</p>
+  </div>
+  <div class="field">
+    <label for="excludedHosts">Never freeze these sites</label>
+    <textarea id="excludedHosts" rows="6" spellcheck="false" placeholder="example.com"></textarea>
+    <p class="hint">One hostname per line. Subdomains are included.</p>
+  </div>
+  <script src="options.js"></script>
+</body>
+</html>

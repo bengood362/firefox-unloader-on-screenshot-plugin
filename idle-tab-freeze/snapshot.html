@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Idle Tab Freeze snapshot</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #ffffff;
+      cursor: default;
+      user-select: none;
+    }
+    #stripe {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 8px;
+      z-index: 2147483647;
+      background: repeating-linear-gradient(-45deg, #81d8d0 0 10px, #ffd60a 10px 20px);
+      pointer-events: none;
+    }
+    #shot {
+      display: block;
+      width: 100%;
+      height: auto;
+      -webkit-user-drag: none;
+      user-select: none;
+      pointer-events: none;
+    }
+    #fallback {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 32px;
+      font: 15px/1.5 system-ui, sans-serif;
+      color: #15141a;
+      text-align: center;
+      gap: 8px;
+    }
+    #fallback[hidden], #shot[hidden] { display: none; }
+    #fallback-url {
+      font: 13px/1.4 ui-monospace, monospace;
+      color: #5b5b66;
+      max-width: 640px;
+      overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <div id="stripe"></div>
+  <img id="shot" alt="" hidden>
+  <div id="fallback" hidden>
+    <strong>Tab unloaded to save memory</strong>
+    <div>Click anywhere to reload this page.</div>
+    <div id="fallback-url"></div>
+  </div>
+  <script src="snapshot.js"></script>
+</body>
+</html>
