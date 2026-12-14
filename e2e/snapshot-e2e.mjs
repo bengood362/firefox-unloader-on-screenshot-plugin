@@ -165,6 +165,25 @@ try {
       && snapDom.cursor === 'default',
     { snapDom, snapKeys });
 
+  // Reloading a snapshotted tab keeps its screenshot and title intact
+  await ask({ __testReload: { tabId: snapTab.id } });
+  await sleep(600);
+  const reloadedDom = await page.evaluate(() => {
+    const img = document.getElementById('shot');
+    const fb = document.getElementById('fallback');
+    return {
+      hasTitleParam: new URLSearchParams(location.hash.slice(1)).get('title'),
+      title: document.title,
+      imgVisible: img && !img.hidden && img.naturalWidth > 200,
+      fallbackHidden: fb?.hidden === true,
+    };
+  });
+  check('reloading a snapshotted tab keeps screenshot and encodes title in hash',
+    reloadedDom.hasTitleParam === 'Scrolled Article — Snapshot Test'
+      && reloadedDom.title === 'Scrolled Article — Snapshot Test'
+      && reloadedDom.imgVisible && reloadedDom.fallbackHidden,
+    reloadedDom);
+
   // Switch away and back, move mouse, wheel, keypress, right-click, middle-click -> MUST NOT reload
   const loadsBeforePeek = longLoads;
   await helper.bringToFront();
@@ -235,6 +254,43 @@ try {
   check('closing a snapshotted tab deletes its stored snapshot',
     Boolean(closeSnap) && keysWhileOpen.length >= 1 && keysAfterClose.length === 0,
     { keysWhileOpen, keysAfterClose });
+
+  // 3b. Missing storage fallback shows original page title in both tab bar and page heading, and clicking still wakes
+  const fbPage = await browser.newPage();
+  const fbUrl = `http://127.0.0.1:${port}/long?fallbacktest`;
+  await fbPage.goto(fbUrl);
+  await helper.bringToFront();
+  const fbSnap = await until(
+    async () => (await ask({ __testTabs: true })).find(t => t.url.includes('/snapshot.html#') && t.url.includes('fallbacktest')),
+    Boolean,
+    9000,
+  );
+  await ask({ __testDeleteSnaps: true });
+  await ask({ __testActivate: { tabId: fbSnap.id } });
+  await ask({ __testReload: { tabId: fbSnap.id } });
+  await sleep(600);
+  const fbDom = await fbPage.evaluate(() => ({
+    docTitle: document.title,
+    badge: document.getElementById('fallback-badge')?.textContent?.trim(),
+    heading: document.getElementById('fallback-title')?.textContent?.trim(),
+    url: document.getElementById('fallback-url')?.textContent?.trim(),
+    fallbackVisible: !document.getElementById('fallback')?.hidden,
+    shotHidden: document.getElementById('shot')?.hidden === true,
+  }));
+  check('fallback unloaded page displays original title in tab title and heading',
+    fbDom.fallbackVisible && fbDom.shotHidden
+      && fbDom.docTitle === 'Scrolled Article — Snapshot Test'
+      && fbDom.heading === 'Scrolled Article — Snapshot Test'
+      && fbDom.badge === 'Tab unloaded to save memory'
+      && fbDom.url === fbUrl,
+    fbDom);
+  await Promise.all([
+    fbPage.waitForNavigation({ waitUntil: 'load', timeout: 8000 }),
+    fbPage.mouse.click(200, 150, { button: 'left' }),
+  ]);
+  check('clicking fallback unloaded page reloads the original URL', fbPage.url() === fbUrl, { url: fbPage.url() });
+  await fbPage.close();
+  await helper.bringToFront();
 
   // 4. unloadMinutes = 0 disables auto-snapshot while keeping freeze active
   await ask({ __testSetSettings: { unloadMinutes: 0 } });

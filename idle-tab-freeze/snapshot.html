@@ -14,6 +14,24 @@
       cursor: default;
       user-select: none;
     }
+    html.fallback-mode, body.fallback-mode {
+      background: #f9f9fb;
+      color: #15141a;
+    }
+    @media (prefers-color-scheme: dark) {
+      html.fallback-mode, body.fallback-mode {
+        background: #1c1b22;
+        color: #fbfbfe;
+      }
+      #fallback-badge {
+        background: rgba(129, 216, 208, 0.14);
+        border-color: rgba(129, 216, 208, 0.35);
+        color: #9be8e1;
+      }
+      #fallback-url, #fallback-hint {
+        color: #b1b1bd;
+      }
+    }
     #stripe {
       position: fixed;
       inset: 0 0 auto 0;
@@ -36,18 +54,42 @@
       align-items: center;
       justify-content: center;
       min-height: 100vh;
-      padding: 32px;
-      font: 15px/1.5 system-ui, sans-serif;
-      color: #15141a;
+      padding: 40px 24px;
+      font: 15px/1.5 system-ui, -apple-system, sans-serif;
       text-align: center;
-      gap: 8px;
+      gap: 12px;
     }
     #fallback[hidden], #shot[hidden] { display: none; }
-    #fallback-url {
-      font: 13px/1.4 ui-monospace, monospace;
-      color: #5b5b66;
-      max-width: 640px;
+    #fallback-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(11, 153, 148, 0.25);
+      background: rgba(129, 216, 208, 0.2);
+      color: #096f6b;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    #fallback-title {
+      margin: 4px 0 0;
+      font-size: 26px;
+      font-weight: 650;
+      line-height: 1.25;
+      max-width: 720px;
       overflow-wrap: anywhere;
+    }
+    #fallback-title:empty { display: none; }
+    #fallback-url {
+      font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #5b5b66;
+      max-width: 680px;
+      overflow-wrap: anywhere;
+    }
+    #fallback-hint {
+      margin-top: 6px;
+      font-size: 14px;
+      color: #5b5b66;
     }
   </style>
 </head>
@@ -55,9 +97,10 @@
   <div id="stripe"></div>
   <img id="shot" alt="" hidden>
   <div id="fallback" hidden>
-    <strong>Tab unloaded to save memory</strong>
-    <div>Click anywhere to reload this page.</div>
+    <div id="fallback-badge">Tab unloaded to save memory</div>
+    <h1 id="fallback-title"></h1>
     <div id="fallback-url"></div>
+    <div id="fallback-hint">Click anywhere to reload this page.</div>
   </div>
   <script src="snapshot.js"></script>
 </body>

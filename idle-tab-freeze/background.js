@@ -1,6 +1,9 @@
 const DEFAULT_IDLE_MINUTES = 15;
 const DEFAULT_UNLOAD_MINUTES = 60;
 const CHECK_INTERVAL_MS = 15_000;
+const ORPHAN_SWEEP_DELAY_MS = 120_000;
+const ORPHAN_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const MAX_HASH_TITLE_LEN = 200;
 const SNAP_PREFIX = "snap:";
 const SNAPSHOT_PAGE_URL = browser.runtime.getURL("snapshot.html");
 
@@ -54,12 +57,15 @@ function parseSnapshotUrl(url) {
   const params = new URLSearchParams(url.slice(SNAPSHOT_PAGE_URL.length + 1));
   const snapId = params.get("id") || "";
   const origUrl = params.get("url") || "";
+  const title = (params.get("title") || "").trim();
   if (!snapId && !isSafeUrl(origUrl)) return null;
-  return { snapId, url: isSafeUrl(origUrl) ? origUrl : "" };
+  return { snapId, url: isSafeUrl(origUrl) ? origUrl : "", title };
 }
 
-function makeSnapshotUrl(snapId, origUrl) {
+function makeSnapshotUrl(snapId, origUrl, title = "") {
   const params = new URLSearchParams({ id: snapId, url: origUrl });
+  const cleanTitle = typeof title === "string" ? title.trim().slice(0, MAX_HASH_TITLE_LEN) : "";
+  if (cleanTitle && cleanTitle !== origUrl) params.set("title", cleanTitle);
   return `${SNAPSHOT_PAGE_URL}#${params.toString()}`;
 }
 
@@ -198,7 +204,7 @@ async function snapshotTab(tabId, { checkDirty = true } = {}) {
     tabs.set(tabId, snapEntry);
 
     try {
-      await browser.tabs.update(tabId, { url: makeSnapshotUrl(snapId, origUrl), loadReplace: true });
+      await browser.tabs.update(tabId, { url: makeSnapshotUrl(snapId, origUrl, title), loadReplace: true });
     } catch {
       await deleteSnapshotStorage(snapId);
       tabs.set(tabId, { state: "live", lastActivity: Date.now() });
@@ -403,7 +409,7 @@ async function hydrateSnapshotTab(tab, parsed) {
     state: "snapshotted",
     snapId: parsed.snapId,
     url: parsed.url,
-    title: tab.title || parsed.url,
+    title: parsed.title || tab.title || parsed.url,
     scrollX: 0,
     scrollY: 0,
     loaded: true,
@@ -422,26 +428,44 @@ async function hydrateSnapshotTab(tab, parsed) {
   await updateBadge(tab);
 }
 
-async function sweepOrphanSnapshots(activeKeys) {
+async function sweepOrphanSnapshots() {
+  const openTabs = await browser.tabs.query({}).catch(() => []);
+  if (!openTabs.length) return;
+  const activeKeys = new Set();
+  for (const tab of openTabs) {
+    const parsed = parseSnapshotUrl(tab.url);
+    if (parsed?.snapId) activeKeys.add(`${SNAP_PREFIX}${parsed.snapId}`);
+  }
+  for (const entry of tabs.values()) {
+    if (entry?.state === "snapshotted" && entry.snapId) {
+      activeKeys.add(`${SNAP_PREFIX}${entry.snapId}`);
+    }
+  }
+  const now = Date.now();
   const all = await browser.storage.local.get(null).catch(() => ({}));
-  const orphans = Object.keys(all).filter((k) => k.startsWith(SNAP_PREFIX) && !activeKeys.has(k));
+  const orphans = Object.entries(all)
+    .filter(([k, v]) => {
+      if (!k.startsWith(SNAP_PREFIX) || activeKeys.has(k)) return false;
+      const createdAt = Number(v?.createdAt);
+      return !Number.isFinite(createdAt) || now - createdAt >= ORPHAN_MIN_AGE_MS;
+    })
+    .map(([k]) => k);
   if (orphans.length) await browser.storage.local.remove(orphans).catch(() => {});
 }
 
 browser.tabs.query({}).then(async (all) => {
-  const activeSnapKeys = new Set();
   for (const tab of all) {
     const parsed = parseSnapshotUrl(tab.url);
     if (parsed) {
-      if (parsed.snapId) activeSnapKeys.add(`${SNAP_PREFIX}${parsed.snapId}`);
       await hydrateSnapshotTab(tab, parsed);
     } else {
       touch(tab.id);
       probe(tab);
     }
   }
-  await sweepOrphanSnapshots(activeSnapKeys);
 });
+// Delay orphan cleanup so Firefox session restore finishes populating tab URLs first.
+setTimeout(sweepOrphanSnapshots, ORPHAN_SWEEP_DELAY_MS);
 setInterval(checkIdle, CHECK_INTERVAL_MS);
 
 browser.tabs.onCreated.addListener((tab) => {
@@ -479,6 +503,7 @@ browser.tabs.onUpdated.addListener(
     const entry = tabs.get(tabId);
     if (entry?.state === "snapshotted") {
       if (!entry.loaded && tab.url === entry.url) return;
+      if (!tab.url || tab.url === "about:blank") return;
       deleteSnapshotStorage(entry.snapId);
       tabs.set(tabId, { state: "live", lastActivity: Date.now() });
     } else if (changeInfo.status === "loading" && entry?.state !== "live") {

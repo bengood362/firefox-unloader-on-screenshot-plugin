@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Idle Tab Freeze",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Freezes idle tabs after 15 minutes and unloads them to a visual snapshot after 1 hour to free memory. Click the page to resume or reload.",
   "browser_specific_settings": {
     "gecko": {

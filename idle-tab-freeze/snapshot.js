@@ -1,17 +1,41 @@
 const params = new URLSearchParams(location.hash.slice(1));
 const snapId = params.get("id") || "";
 const hashUrl = params.get("url") || "";
+const hashTitle = (params.get("title") || "").trim();
 const storageKey = snapId ? `snap:${snapId}` : "";
 
 const shot = document.getElementById("shot");
 const fallback = document.getElementById("fallback");
+const fallbackTitle = document.getElementById("fallback-title");
 const fallbackUrl = document.getElementById("fallback-url");
 
 let targetUrl = isSafeUrl(hashUrl) ? hashUrl : "";
+let pageTitle = hashTitle;
 let waking = false;
 
 function isSafeUrl(url) {
   return typeof url === "string" && /^(https?|file):/i.test(url);
+}
+
+function deriveTitleFromUrl(url) {
+  if (!url) return "";
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./, "");
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    const rawLast = segments.length ? segments[segments.length - 1] : "";
+    let last = rawLast;
+    try {
+      last = decodeURIComponent(rawLast);
+    } catch {
+      // Keep raw segment if percent-encoding is malformed.
+    }
+    last = last.replace(/[-_]+/g, " ").trim();
+    if (last && last.length <= 120) return host ? `${last} — ${host}` : last;
+    return host || url;
+  } catch {
+    return url;
+  }
 }
 
 function setFavicon(href) {
@@ -22,11 +46,22 @@ function setFavicon(href) {
   document.head.append(link);
 }
 
-function showFallback() {
+function showFallback(titleText) {
+  const displayTitle = (titleText || pageTitle || deriveTitleFromUrl(targetUrl)).trim();
+  if (displayTitle) document.title = displayTitle;
+  document.documentElement.classList.add("fallback-mode");
+  document.body.classList.add("fallback-mode");
   shot.hidden = true;
   fallback.hidden = false;
+  fallbackTitle.textContent = displayTitle;
   fallbackUrl.textContent = targetUrl || "";
 }
+
+if (pageTitle) document.title = pageTitle;
+
+shot.addEventListener("error", () => {
+  showFallback(pageTitle);
+});
 
 async function init() {
   if (storageKey) {
@@ -34,7 +69,10 @@ async function init() {
     const snap = stored[storageKey];
     if (snap) {
       if (isSafeUrl(snap.url)) targetUrl = snap.url;
-      if (snap.title) document.title = snap.title;
+      if (typeof snap.title === "string" && snap.title.trim()) {
+        pageTitle = snap.title.trim();
+        document.title = pageTitle;
+      }
       if (snap.favIconUrl) setFavicon(snap.favIconUrl);
       if (snap.bg && snap.bg !== "rgba(0, 0, 0, 0)" && snap.bg !== "transparent") {
         document.documentElement.style.background = snap.bg;
@@ -47,8 +85,7 @@ async function init() {
       }
     }
   }
-  if (targetUrl) document.title = targetUrl;
-  showFallback();
+  showFallback(pageTitle);
 }
 
 async function wake() {
