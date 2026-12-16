@@ -69,6 +69,7 @@ const browser = await puppeteer.launch({
   executablePath: '/Applications/Firefox.app/Contents/MacOS/firefox',
   headless: !process.env.HEADED,
   env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
+  extraPrefsFirefox: { 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true },
 });
 
 const until = async (fn, pred, maxMs = 10_000) => {
@@ -291,6 +292,30 @@ try {
   check('clicking fallback unloaded page reloads the original URL', fbPage.url() === fbUrl, { url: fbPage.url() });
   await fbPage.close();
   await helper.bringToFront();
+
+  // 3c. Tab with active microphone (e.g. Discord voice call) never auto-freezes or auto-snapshots
+  const callPage = await browser.newPage();
+  const callUrl = `http://127.0.0.1:${port}/long?voicecall`;
+  await callPage.goto(callUrl);
+  await callPage.evaluate(async () => {
+    window.__callStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  });
+  await helper.bringToFront();
+  await sleep(7500);
+  const callState = await callPage.evaluate(() => ({
+    url: location.href,
+    shields: document.querySelectorAll('idle-tab-freeze-shield').length,
+    ticks1: window.ticks,
+  }));
+  await sleep(1200);
+  const callTicks2 = await callPage.evaluate(() => window.ticks);
+  check('tab with active microphone never auto-freezes or auto-snapshots while in background',
+    callState.url === callUrl && callState.shields === 0 && callTicks2 > callState.ticks1,
+    { ...callState, ticks2: callTicks2 });
+  await callPage.evaluate(() => {
+    for (const t of window.__callStream.getTracks()) t.stop();
+  });
+  await callPage.close();
 
   // 4. unloadMinutes = 0 disables auto-snapshot while keeping freeze active
   await ask({ __testSetSettings: { unloadMinutes: 0 } });

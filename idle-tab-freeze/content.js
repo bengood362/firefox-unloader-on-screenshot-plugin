@@ -7,6 +7,7 @@
 
   let frozen = false;
   let shield = null;
+  let mediaActive = false;
   let lastSent = 0;
   let lastScreenX;
   let lastScreenY;
@@ -153,6 +154,23 @@
     const editable = e.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])');
     if (editable) editedElements.add(editable);
   }, { capture: true, passive: true });
+
+  if (window === window.top) {
+    browser.runtime.sendMessage({ type: "mediaReset" }).catch(() => {});
+  }
+
+  window.addEventListener("idle-tab-freeze-media", (e) => {
+    const active = Boolean(e.detail);
+    if (active === mediaActive) return;
+    mediaActive = active;
+    browser.runtime.sendMessage({ type: "mediaState", active }).catch(() => {});
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (!mediaActive) return;
+    mediaActive = false;
+    browser.runtime.sendMessage({ type: "mediaState", active: false }).catch(() => {});
+  });
 
   for (const type of ["pointerdown", "keydown", "wheel", "touchstart", "mousemove"]) {
     window.addEventListener(type, onActivity, { capture: true, passive: true });

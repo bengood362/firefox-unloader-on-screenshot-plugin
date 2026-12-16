@@ -19,6 +19,7 @@ function describe({ kind, reason, rule, idleMinutes: n }) {
     excluded: ["Off", `${rule} is on your never-freeze list.`],
     pinned: ["Off", "Pinned tabs are never frozen. You can change this in Settings."],
     audible: ["Off", "Tabs playing sound are never frozen."],
+    media: ["Off", "Tabs using your microphone, camera, screen share, or an active call are never frozen."],
     unsupported: ["Not available", "Firefox doesn't let add-ons run on this page."],
     reload: ["Not active yet", "Reload to enable freeze, or snapshot now to free memory."],
   }[reason];

@@ -37,7 +37,7 @@ const browser = await puppeteer.launch({
   executablePath: '/Applications/Firefox.app/Contents/MacOS/firefox',
   headless: !process.env.HEADED,
   env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' },
-  extraPrefsFirefox: { 'layout.css.prefers-color-scheme.content-override': colorScheme, 'media.autoplay.default': 0 },
+  extraPrefsFirefox: { 'layout.css.prefers-color-scheme.content-override': colorScheme, 'media.autoplay.default': 0, 'media.navigator.streams.fake': true, 'media.navigator.permission.disabled': true },
 });
 const bidi = browser.connection;
 const chromeCtx = (await bidi.send('browsingContext.getTree', { 'moz:scope': 'chrome' })).result.contexts.find(c => c.url === 'chrome://browser/content/browser.xhtml').context;
@@ -176,6 +176,74 @@ try {
   check('tab playing sound: off/audible badge', audible && s.status?.reason === 'audible' && s.badge === 'off', { audible, ...strip(s) });
   await a.reload();
   await sleep(500);
+
+  // active microphone (getUserMedia): off/media badge, stopping track returns to live
+  await a.evaluate(async () => {
+    window.__micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  });
+  await sleep(250);
+  const micOn = strip(await status(a));
+  const micTip = (await toolbar()).tip;
+  check('active microphone (getUserMedia): off/media badge',
+    micOn.kind === 'off' && micOn.reason === 'media' && micOn.badge === 'off' && micTip.includes('mic, camera, or call active'),
+    { micOn, micTip });
+  await a.evaluate(() => {
+    for (const t of window.__micStream.getTracks()) t.stop();
+    delete window.__micStream;
+  });
+  await sleep(250);
+  const micOff = strip(await status(a));
+  check('stopping microphone track returns tab to live and clears badge',
+    micOff.kind === 'live' && micOff.badge === '',
+    micOff);
+
+  // active WebRTC audio call without getUserMedia (listen-only Discord VC): off/media badge until pc.close()
+  await a.evaluate(async () => {
+    const ctx = new AudioContext();
+    const dest = ctx.createMediaStreamDestination();
+    const osc = ctx.createOscillator();
+    osc.connect(dest);
+    osc.start();
+    const pc1 = new RTCPeerConnection();
+    const pc2 = new RTCPeerConnection();
+    pc1.onicecandidate = e => e.candidate && pc2.addIceCandidate(e.candidate);
+    pc2.onicecandidate = e => e.candidate && pc1.addIceCandidate(e.candidate);
+    for (const track of dest.stream.getTracks()) pc1.addTrack(track, dest.stream);
+    const offer = await pc1.createOffer();
+    await pc1.setLocalDescription(offer);
+    await pc2.setRemoteDescription(offer);
+    const answer = await pc2.createAnswer();
+    await pc2.setLocalDescription(answer);
+    await pc1.setRemoteDescription(answer);
+    await new Promise(resolve => {
+      const done = () => {
+        if (pc1.connectionState === 'connected' || pc1.iceConnectionState === 'connected' || pc1.iceConnectionState === 'completed') resolve();
+      };
+      pc1.addEventListener('connectionstatechange', done);
+      pc1.addEventListener('iceconnectionstatechange', done);
+      done();
+    });
+    window.__rtcTest = { ctx, osc, pc1, pc2, dest };
+  });
+  await sleep(300);
+  const rtcOn = strip(await status(a));
+  check('active WebRTC audio call (RTCPeerConnection): off/media badge',
+    rtcOn.kind === 'off' && rtcOn.reason === 'media' && rtcOn.badge === 'off',
+    rtcOn);
+  await a.evaluate(() => {
+    const { ctx, osc, pc1, pc2, dest } = window.__rtcTest;
+    pc1.close();
+    pc2.close();
+    for (const t of dest.stream.getTracks()) t.stop();
+    osc.stop();
+    ctx.close();
+    delete window.__rtcTest;
+  });
+  await sleep(300);
+  const rtcOff = strip(await status(a));
+  check('closing WebRTC call returns tab to live and clears badge',
+    rtcOff.kind === 'live' && rtcOff.badge === '',
+    rtcOff);
 
   const target = url('127.0.0.1') + '?target';
   const tgt = await browser.newPage();

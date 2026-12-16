@@ -166,6 +166,166 @@
     for (const es of toNotify) es.dispatchEvent(new Event("error"));
   }
 
+  const liveTracks = new Set();
+  const peerConnections = new Set();
+  const observedTracks = new WeakSet();
+  let lastMediaActive = false;
+
+  function hasLiveCapture() {
+    for (const track of liveTracks) {
+      if (track.readyState !== "live") liveTracks.delete(track);
+    }
+    return liveTracks.size > 0;
+  }
+
+  function hasLiveMediaTrack(list) {
+    if (!Array.isArray(list)) return false;
+    for (const item of list) {
+      const track = item?.track;
+      if (track && track.readyState === "live" && (track.kind === "audio" || track.kind === "video")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasActiveRtcCall() {
+    for (const pc of peerConnections) {
+      if (pc.signalingState === "closed") {
+        peerConnections.delete(pc);
+        continue;
+      }
+      const conn = pc.connectionState;
+      const ice = pc.iceConnectionState;
+      const connected =
+        conn === "connected" ||
+        conn === "connecting" ||
+        ice === "connected" ||
+        ice === "completed" ||
+        ice === "checking";
+      if (!connected) continue;
+      if (hasLiveMediaTrack(pc.getSenders?.()) || hasLiveMediaTrack(pc.getReceivers?.())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function reportMediaState() {
+    const active = hasLiveCapture() || hasActiveRtcCall();
+    if (active === lastMediaActive) return;
+    lastMediaActive = active;
+    window.dispatchEvent(new CustomEvent("idle-tab-freeze-media", { detail: active }));
+  }
+
+  function watchTrackEnd(track) {
+    if (!track || observedTracks.has(track)) return;
+    observedTracks.add(track);
+    track.addEventListener?.("ended", () => {
+      liveTracks.delete(track);
+      reportMediaState();
+    });
+  }
+
+  function trackStream(stream) {
+    if (!stream || typeof stream.getTracks !== "function") return;
+    for (const track of stream.getTracks()) {
+      if (track.readyState === "live") {
+        liveTracks.add(track);
+        watchTrackEnd(track);
+      }
+    }
+    reportMediaState();
+  }
+
+  const mediaDevicesProto = window.MediaDevices?.prototype;
+  if (mediaDevicesProto) {
+    for (const method of ["getUserMedia", "getDisplayMedia"]) {
+      const native = mediaDevicesProto[method];
+      if (typeof native !== "function") continue;
+      mediaDevicesProto[method] = new Proxy(native, {
+        apply(target, thisArg, argList) {
+          const promise = Reflect.apply(target, thisArg, argList);
+          if (promise && typeof promise.then === "function") {
+            promise.then((stream) => trackStream(stream), () => {});
+          }
+          return promise;
+        },
+      });
+    }
+  }
+
+  const trackProto = window.MediaStreamTrack?.prototype;
+  if (trackProto && typeof trackProto.stop === "function") {
+    trackProto.stop = new Proxy(trackProto.stop, {
+      apply(target, thisArg, argList) {
+        liveTracks.delete(thisArg);
+        const res = Reflect.apply(target, thisArg, argList);
+        reportMediaState();
+        return res;
+      },
+    });
+  }
+
+  const NativeRTCPeerConnection = window.RTCPeerConnection;
+  if (typeof NativeRTCPeerConnection === "function") {
+    const rtcProto = NativeRTCPeerConnection.prototype;
+    if (typeof rtcProto.addTrack === "function") {
+      rtcProto.addTrack = new Proxy(rtcProto.addTrack, {
+        apply(target, thisArg, argList) {
+          const sender = Reflect.apply(target, thisArg, argList);
+          watchTrackEnd(argList[0]);
+          reportMediaState();
+          return sender;
+        },
+      });
+    }
+    if (typeof rtcProto.addTransceiver === "function") {
+      rtcProto.addTransceiver = new Proxy(rtcProto.addTransceiver, {
+        apply(target, thisArg, argList) {
+          const transceiver = Reflect.apply(target, thisArg, argList);
+          if (argList[0] && typeof argList[0] === "object") watchTrackEnd(argList[0]);
+          reportMediaState();
+          return transceiver;
+        },
+      });
+    }
+    if (typeof rtcProto.removeTrack === "function") {
+      rtcProto.removeTrack = new Proxy(rtcProto.removeTrack, {
+        apply(target, thisArg, argList) {
+          const res = Reflect.apply(target, thisArg, argList);
+          reportMediaState();
+          return res;
+        },
+      });
+    }
+    if (typeof rtcProto.close === "function") {
+      rtcProto.close = new Proxy(rtcProto.close, {
+        apply(target, thisArg, argList) {
+          peerConnections.delete(thisArg);
+          const res = Reflect.apply(target, thisArg, argList);
+          reportMediaState();
+          return res;
+        },
+      });
+    }
+
+    window.RTCPeerConnection = new Proxy(NativeRTCPeerConnection, {
+      construct(target, args, newTarget) {
+        const pc = Reflect.construct(target, args, newTarget);
+        peerConnections.add(pc);
+        for (const ev of ["connectionstatechange", "iceconnectionstatechange", "signalingstatechange"]) {
+          pc.addEventListener(ev, reportMediaState);
+        }
+        pc.addEventListener("track", (e) => {
+          watchTrackEnd(e.track);
+          reportMediaState();
+        });
+        return pc;
+      },
+    });
+  }
+
   window.addEventListener("idle-tab-freeze", (e) => {
     if (e.detail === "freeze") freeze();
     else if (e.detail === "thaw") thaw();

@@ -18,6 +18,7 @@ const OFF_REASONS = {
   excluded: "excluded site",
   pinned: "pinned tab",
   audible: "playing sound",
+  media: "mic, camera, or call active",
   unsupported: "page not supported",
   reload: "reload the tab to enable",
 };
@@ -28,6 +29,7 @@ const tabs = new Map();
 const snapshottingTabs = new Set();
 const wakingTabs = new Set();
 const pendingScroll = new Map();
+const activeMediaFrames = new Map();
 
 const quiet = (promise) => promise.catch(() => {});
 
@@ -200,6 +202,7 @@ async function snapshotTab(tabId, { checkDirty = true } = {}) {
     }
 
     if (entry?.state === "frozen") release(entry);
+    activeMediaFrames.delete(tabId);
     const snapEntry = { state: "snapshotted", snapId, url: origUrl, title, scrollX, scrollY, loaded: false };
     tabs.set(tabId, snapEntry);
 
@@ -312,12 +315,37 @@ function matchingRule(host) {
   return settings.excludedHosts.find((h) => host === h || host.endsWith(`.${h}`)) ?? null;
 }
 
+function hasActiveMedia(tabId) {
+  return (activeMediaFrames.get(tabId)?.size ?? 0) > 0;
+}
+
+function setFrameMedia(tabId, frameId, active) {
+  const wasActive = hasActiveMedia(tabId);
+  let frames = activeMediaFrames.get(tabId);
+  if (active) {
+    if (!frames) {
+      frames = new Set();
+      activeMediaFrames.set(tabId, frames);
+    }
+    frames.add(frameId);
+  } else if (frames) {
+    frames.delete(frameId);
+    if (frames.size === 0) activeMediaFrames.delete(tabId);
+  }
+  const isActive = hasActiveMedia(tabId);
+  if (isActive !== wasActive) {
+    touch(tabId);
+    quiet(browser.tabs.get(tabId).then(updateBadge));
+  }
+}
+
 function offReason(tab, { ignoreReload = false } = {}) {
   if (!isSafeUrl(tab.url)) return "unsupported";
   if (!ignoreReload && tabs.get(tab.id)?.state === "inert") return "reload";
   if (matchingRule(hostOf(tab.url))) return "excluded";
   if (tab.pinned && settings.skipPinned) return "pinned";
   if (tab.audible) return "audible";
+  if (hasActiveMedia(tab.id)) return "media";
   return null;
 }
 
@@ -512,6 +540,11 @@ browser.tabs.onUpdated.addListener(
       tabs.set(tabId, { state: "live", lastActivity: Date.now() });
     }
 
+    if (changeInfo.audible !== undefined) {
+      if (entry?.state === "live") touch(tabId);
+      else if (entry?.state === "inert") entry.lastActivity = Date.now();
+    }
+
     if (changeInfo.status === "complete" && pendingScroll.has(tabId)) {
       const pending = pendingScroll.get(tabId);
       pendingScroll.delete(tabId);
@@ -531,6 +564,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   else if (entry?.state === "snapshotted") deleteSnapshotStorage(entry.snapId);
   pendingScroll.delete(tabId);
   wakingTabs.delete(tabId);
+  activeMediaFrames.delete(tabId);
   tabs.delete(tabId);
 });
 
@@ -627,6 +661,12 @@ async function handlePopupMessage(msg) {
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === "activity" && sender.tab) {
     touch(sender.tab.id);
+  } else if (msg?.type === "mediaState" && sender.tab) {
+    setFrameMedia(sender.tab.id, sender.frameId ?? 0, Boolean(msg.active));
+  } else if (msg?.type === "mediaReset" && sender.tab && (sender.frameId ?? 0) === 0) {
+    const wasActive = hasActiveMedia(sender.tab.id);
+    activeMediaFrames.delete(sender.tab.id);
+    if (wasActive) quiet(browser.tabs.get(sender.tab.id).then(updateBadge));
   } else if (msg?.type === "wakeSnapshot" && sender.tab && sender.url?.startsWith(SNAPSHOT_PAGE_URL)) {
     return wakeSnapshot(sender.tab.id, msg.url);
   } else if (POPUP_TYPES.has(msg?.type) && sender.url?.startsWith(browser.runtime.getURL(""))) {
