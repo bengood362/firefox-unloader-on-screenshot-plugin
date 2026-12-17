@@ -317,6 +317,32 @@ try {
   });
   await callPage.close();
 
+  // 3d. Tabs excluded per-tab or per-URL never auto-freeze or auto-snapshot while other tabs on same domain still do
+  const tabExPage = await browser.newPage();
+  const urlExPage = await browser.newPage();
+  const tabExUrl = `http://127.0.0.1:${port}/long?ex=tab`;
+  const urlExUrl = `http://127.0.0.1:${port}/long?ex=url`;
+  await tabExPage.goto(tabExUrl);
+  await urlExPage.goto(urlExUrl);
+  const allTabsNow = await ask({ __testTabs: true });
+  const tabExId = allTabsNow.find(t => t.url === tabExUrl).id;
+  const urlExId = allTabsNow.find(t => t.url === urlExUrl).id;
+  await ask({ __test: { type: 'setTabExcluded', tabId: tabExId, excluded: true } });
+  await ask({ __test: { type: 'setUrlExcluded', tabId: urlExId, excluded: true } });
+  await helper.bringToFront();
+  await sleep(7500);
+  const exStates = {
+    tabEx: await tabExPage.evaluate(() => ({ url: location.href, shields: document.querySelectorAll('idle-tab-freeze-shield').length })),
+    urlEx: await urlExPage.evaluate(() => ({ url: location.href, shields: document.querySelectorAll('idle-tab-freeze-shield').length })),
+  };
+  check('tab excluded via per-tab or per-URL rule never auto-freezes or auto-snapshots',
+    exStates.tabEx.url === tabExUrl && exStates.tabEx.shields === 0
+      && exStates.urlEx.url === urlExUrl && exStates.urlEx.shields === 0,
+    exStates);
+  await ask({ __test: { type: 'setUrlExcluded', tabId: urlExId, excluded: false } });
+  await tabExPage.close();
+  await urlExPage.close();
+
   // 4. unloadMinutes = 0 disables auto-snapshot while keeping freeze active
   await ask({ __testSetSettings: { unloadMinutes: 0 } });
   const noUnload = await browser.newPage();

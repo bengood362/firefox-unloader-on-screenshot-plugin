@@ -164,6 +164,73 @@ try {
     await app.close();
   }
 
+  // Per-tab exclusion: only affects that specific tab, not another tab on the same URL/domain
+  {
+    const tab1 = await browser.newPage();
+    const tab2 = await browser.newPage();
+    const u1 = url('127.0.0.1') + '?tabonly=1';
+    await tab1.goto(u1);
+    await tab2.goto(u1);
+    let s1 = await send(tab1, 'setTabExcluded', { excluded: true });
+    let s2 = await status(tab2);
+    check('exclude this tab only: off/tab on tab1, live on sibling tab2 with same URL',
+      s1.status?.kind === 'off' && s1.status.reason === 'tab' && s1.status.tabExcluded === true && s1.badge === 'off'
+        && s2.status?.kind === 'live' && s2.status.tabExcluded === false && s2.badge === '',
+      { s1: strip(s1), s2: strip(s2) });
+    // Per-tab exclusion persists across navigation within that tab
+    await tab1.goto(url('127.0.0.1') + '?tabonly=navigated');
+    await sleep(250);
+    s1 = await status(tab1);
+    check('per-tab exclusion survives navigation within the same tab',
+      s1.status?.kind === 'off' && s1.status.reason === 'tab' && s1.badge === 'off',
+      strip(s1));
+    s1 = await send(tab1, 'setTabExcluded', { excluded: false });
+    check('un-excluding tab restores live state',
+      s1.status?.kind === 'live' && s1.status.tabExcluded === false && s1.badge === '',
+      strip(s1));
+    await tab1.close();
+    await tab2.close();
+  }
+
+  // Per-URL exclusion: matches same URL (ignoring #hash) across tabs, does NOT exclude other paths/queries on same domain
+  {
+    const p1 = await browser.newPage();
+    const p2 = await browser.newPage();
+    const pOther = await browser.newPage();
+    const uTarget = url('127.0.0.1') + '?doc=alpha';
+    const uOther = url('127.0.0.1') + '?doc=beta';
+    await p1.goto(uTarget + '#section-1');
+    await p2.goto(uTarget + '#section-2');
+    await pOther.goto(uOther);
+    const r1 = await send(p1, 'setUrlExcluded', { excluded: true });
+    const r2 = await status(p2);
+    const rOther = await status(pOther);
+    check('exclude this URL: off/excludedUrl on matching URLs (ignoring hash), live on different URL on same domain',
+      r1.status?.kind === 'off' && r1.status.reason === 'excludedUrl' && r1.status.urlRule === uTarget && r1.badge === 'off'
+        && r2.status?.kind === 'off' && r2.status.reason === 'excludedUrl' && r2.badge === 'off'
+        && rOther.status?.kind === 'live' && rOther.status.urlRule === null && rOther.badge === '',
+      { r1: strip(r1), r2: strip(r2), rOther: strip(rOther) });
+    // Wildcard prefix rule in excludedUrls matches matching prefix only
+    await ask(p1, { __testSetSettings: { excludedUrls: [url('127.0.0.1') + '?doc=alp*'] } });
+    await sleep(200);
+    const w1 = await status(p1);
+    const wOther = await status(pOther);
+    check('URL prefix wildcard rule (*) matches prefix URLs without affecting other URLs on same host',
+      w1.status?.kind === 'off' && w1.status.reason === 'excludedUrl' && w1.status.urlRule === url('127.0.0.1') + '?doc=alp*'
+        && wOther.status?.kind === 'live',
+      { w1: strip(w1), wOther: strip(wOther) });
+    // Un-excluding removes matching URL rule (including wildcard)
+    const cleared = await send(p1, 'setUrlExcluded', { excluded: false });
+    const cleared2 = await status(p2);
+    check('un-excluding URL removes rule and clears sibling tab',
+      cleared.status?.kind === 'live' && cleared.status.urlRule === null && cleared.badge === ''
+        && cleared2.status?.kind === 'live' && cleared2.badge === '',
+      { cleared: strip(cleared), cleared2: strip(cleared2) });
+    await p1.close();
+    await p2.close();
+    await pOther.close();
+  }
+
   await a.bringToFront();
   await a.click('#static');
   await a.evaluate(() => window.audio());
@@ -293,6 +360,21 @@ try {
 
   await popup('exclude');
   await until(popup, v => v?.label === 'On');
+  await popup('excludeTab');
+  v = await until(popup, v => v?.label === 'Off' && v?.excludeTabChecked === true);
+  t = await until(toolbar, t => t.badge === 'off' && t.tip?.includes('this tab is excluded'));
+  const tabSwitchOk = v.sentence === 'This tab is set to never freeze.' && v.excludeTabChecked === true && t.badge === 'off';
+  await popup('excludeTab');
+  await until(popup, v => v?.label === 'On' && v?.excludeTabChecked === false);
+
+  await popup('excludeUrl');
+  v = await until(popup, v => v?.label === 'Off' && v?.excludeUrlChecked === true);
+  t = await until(toolbar, t => t.badge === 'off' && t.tip?.includes('excluded URL'));
+  const urlSwitchOk = v.sentence === 'This URL is on your never-freeze list.' && v.excludeUrlChecked === true && t.badge === 'off';
+  await popup('excludeUrl');
+  await until(popup, v => v?.label === 'On' && v?.excludeUrlChecked === false);
+  check('popup Never freeze this tab and Never freeze this URL switches work',
+    tabSwitchOk && urlSwitchOk, { tabSwitchOk, urlSwitchOk, v, t });
   await popup('toggle');
   v = await until(popup, v => v?.label === 'Frozen');
   t = await until(toolbar, t => t.badge === 'zz' && t.tip?.includes('frozen'));

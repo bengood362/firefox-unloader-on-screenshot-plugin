@@ -2,6 +2,10 @@ const host = document.getElementById("host");
 const dot = document.getElementById("dot");
 const label = document.getElementById("label");
 const sentence = document.getElementById("sentence");
+const excludeTab = document.getElementById("excludeTab");
+const excludeTabLabel = document.getElementById("excludeTabLabel");
+const excludeUrl = document.getElementById("excludeUrl");
+const excludeUrlLabel = document.getElementById("excludeUrlLabel");
 const exclude = document.getElementById("exclude");
 const excludeLabel = document.getElementById("excludeLabel");
 const toggle = document.getElementById("toggle");
@@ -16,6 +20,8 @@ function describe({ kind, reason, rule, idleMinutes: n }) {
   if (kind === "frozen") return ["Frozen", "Nothing new is loading. Click the page to resume."];
   if (kind === "snapshotted") return ["Snapshotted", "Unloaded to save memory. Click the page to reload."];
   return {
+    tab: ["Off", "This tab is set to never freeze."],
+    excludedUrl: ["Off", "This URL is on your never-freeze list."],
     excluded: ["Off", `${rule} is on your never-freeze list.`],
     pinned: ["Off", "Pinned tabs are never frozen. You can change this in Settings."],
     audible: ["Off", "Tabs playing sound are never frozen."],
@@ -30,8 +36,18 @@ function render(status) {
   dot.dataset.kind = status.kind;
   [label.textContent, sentence.textContent] = describe(status);
 
-  const showSwitch = status.host !== "" && status.reason !== "unsupported";
-  excludeLabel.hidden = exclude.hidden = !showSwitch;
+  const supported = status.reason !== "unsupported";
+
+  const showTabSwitch = supported && status.pageUrl !== "";
+  excludeTabLabel.hidden = excludeTab.hidden = !showTabSwitch;
+  excludeTab.checked = Boolean(status.tabExcluded);
+
+  const showUrlSwitch = supported && status.pageUrl !== "";
+  excludeUrlLabel.hidden = excludeUrl.hidden = !showUrlSwitch;
+  excludeUrl.checked = status.urlRule !== null;
+
+  const showSiteSwitch = supported && status.host !== "";
+  excludeLabel.hidden = exclude.hidden = !showSiteSwitch;
   exclude.checked = status.rule !== null;
   excludeLabel.lastElementChild.textContent = `Never freeze ${status.rule ?? status.siteKey}`;
 
@@ -50,14 +66,16 @@ function render(status) {
 }
 
 async function send(message) {
-  exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = true;
+  excludeTab.disabled = excludeUrl.disabled = exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = true;
   try {
     render(await browser.runtime.sendMessage({ ...message, tabId }));
   } finally {
-    exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = false;
+    excludeTab.disabled = excludeUrl.disabled = exclude.disabled = toggle.disabled = snapshot.disabled = snapshotBg.disabled = false;
   }
 }
 
+excludeTab.addEventListener("change", () => send({ type: "setTabExcluded", excluded: excludeTab.checked }));
+excludeUrl.addEventListener("change", () => send({ type: "setUrlExcluded", excluded: excludeUrl.checked }));
 exclude.addEventListener("change", () => send({ type: "setExcluded", excluded: exclude.checked }));
 toggle.addEventListener("click", () => send({ type: "toggleFreeze" }));
 snapshot.addEventListener("click", () => send({ type: "snapshotNow" }));

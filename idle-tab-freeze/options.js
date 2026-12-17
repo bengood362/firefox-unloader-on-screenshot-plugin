@@ -4,6 +4,7 @@ const DEFAULTS = {
   skipPinned: true,
   skipDirtyForms: true,
   excludedHosts: [],
+  excludedUrls: [],
 };
 
 const idleMinutes = document.getElementById("idleMinutes");
@@ -11,6 +12,25 @@ const unloadMinutes = document.getElementById("unloadMinutes");
 const skipPinned = document.getElementById("skipPinned");
 const skipDirtyForms = document.getElementById("skipDirtyForms");
 const excludedHosts = document.getElementById("excludedHosts");
+const excludedUrls = document.getElementById("excludedUrls");
+
+function normalizeUrlRule(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return "";
+  const isPrefix = trimmed.endsWith("*");
+  const candidate = isPrefix ? trimmed.slice(0, -1) : trimmed;
+  try {
+    const u = new URL(candidate);
+    if (!/^(https?|file):$/i.test(u.protocol)) return "";
+    u.hash = "";
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      u.hostname = u.hostname.toLowerCase();
+    }
+    return isPrefix ? `${u.href}*` : u.href;
+  } catch {
+    return "";
+  }
+}
 
 browser.storage.local.get(DEFAULTS).then((stored) => {
   idleMinutes.value = stored.idleMinutes;
@@ -18,6 +38,7 @@ browser.storage.local.get(DEFAULTS).then((stored) => {
   skipPinned.checked = stored.skipPinned;
   skipDirtyForms.checked = stored.skipDirtyForms;
   excludedHosts.value = stored.excludedHosts.join("\n");
+  excludedUrls.value = stored.excludedUrls.join("\n");
 });
 
 idleMinutes.addEventListener("change", () => {
@@ -42,4 +63,12 @@ excludedHosts.addEventListener("change", () => {
     .map((line) => line.trim().toLowerCase())
     .filter(Boolean);
   browser.storage.local.set({ excludedHosts: hosts });
+});
+
+excludedUrls.addEventListener("change", () => {
+  const urls = excludedUrls.value
+    .split("\n")
+    .map(normalizeUrlRule)
+    .filter(Boolean);
+  browser.storage.local.set({ excludedUrls: urls });
 });

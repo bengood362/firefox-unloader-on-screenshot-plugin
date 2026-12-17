@@ -22,5 +22,7 @@ browser.runtime.onMessage.addListener(m => {
   const shown = e => !e.closest('[hidden]');
   return Promise.resolve({ url: view.location.href, host: el('host').textContent, label: el('label').textContent, sentence: el('sentence').textContent,
     excludeLabel: el('excludeLabel').textContent.trim(), excludeChecked: el('exclude').checked, excludeShown: shown(el('exclude')),
+    excludeTabChecked: el('excludeTab').checked, excludeTabShown: shown(el('excludeTab')),
+    excludeUrlChecked: el('excludeUrl').checked, excludeUrlShown: shown(el('excludeUrl')),
     toggle: el('toggle').textContent, toggleShown: shown(el('toggle')), snapshotShown: shown(el('snapshot')) });
 });

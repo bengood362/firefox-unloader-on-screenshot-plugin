@@ -13,8 +13,11 @@ const DEFAULTS = {
   skipPinned: true,
   skipDirtyForms: true,
   excludedHosts: [],
+  excludedUrls: [],
 };
 const OFF_REASONS = {
+  tab: "this tab is excluded",
+  excludedUrl: "excluded URL",
   excluded: "excluded site",
   pinned: "pinned tab",
   audible: "playing sound",
@@ -22,7 +25,15 @@ const OFF_REASONS = {
   unsupported: "page not supported",
   reload: "reload the tab to enable",
 };
-const POPUP_TYPES = new Set(["getStatus", "setExcluded", "toggleFreeze", "snapshotNow", "snapshotBackground"]);
+const POPUP_TYPES = new Set([
+  "getStatus",
+  "setExcluded",
+  "setUrlExcluded",
+  "setTabExcluded",
+  "toggleFreeze",
+  "snapshotNow",
+  "snapshotBackground",
+]);
 
 let settings = { ...DEFAULTS };
 const tabs = new Map();
@@ -30,6 +41,7 @@ const snapshottingTabs = new Set();
 const wakingTabs = new Set();
 const pendingScroll = new Map();
 const activeMediaFrames = new Map();
+const neverFreezeTabs = new Set();
 
 const quiet = (promise) => promise.catch(() => {});
 
@@ -315,6 +327,41 @@ function matchingRule(host) {
   return settings.excludedHosts.find((h) => host === h || host.endsWith(`.${h}`)) ?? null;
 }
 
+function normalizeUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    if (!/^(https?|file):$/i.test(u.protocol)) return "";
+    u.hash = "";
+    if (u.protocol === "http:" || u.protocol === "https:") {
+      u.hostname = u.hostname.toLowerCase();
+    }
+    return u.href;
+  } catch {
+    return "";
+  }
+}
+
+function urlMatchesRule(normalizedUrl, rule) {
+  if (!normalizedUrl || typeof rule !== "string") return false;
+  const trimmed = rule.trim();
+  if (!trimmed) return false;
+  if (trimmed.endsWith("*")) {
+    const prefix = normalizeUrl(trimmed.slice(0, -1));
+    return prefix !== "" && normalizedUrl.startsWith(prefix);
+  }
+  const normalizedRule = normalizeUrl(trimmed);
+  return normalizedRule !== "" && normalizedUrl === normalizedRule;
+}
+
+function matchingUrlRule(url) {
+  const normalized = normalizeUrl(url);
+  if (!normalized) return null;
+  return settings.excludedUrls.find((rule) => urlMatchesRule(normalized, rule)) ?? null;
+}
+
 function hasActiveMedia(tabId) {
   return (activeMediaFrames.get(tabId)?.size ?? 0) > 0;
 }
@@ -342,6 +389,8 @@ function setFrameMedia(tabId, frameId, active) {
 function offReason(tab, { ignoreReload = false } = {}) {
   if (!isSafeUrl(tab.url)) return "unsupported";
   if (!ignoreReload && tabs.get(tab.id)?.state === "inert") return "reload";
+  if (neverFreezeTabs.has(tab.id)) return "tab";
+  if (matchingUrlRule(tab.url)) return "excludedUrl";
   if (matchingRule(hostOf(tab.url))) return "excluded";
   if (tab.pinned && settings.skipPinned) return "pinned";
   if (tab.audible) return "audible";
@@ -565,6 +614,7 @@ browser.tabs.onRemoved.addListener((tabId) => {
   pendingScroll.delete(tabId);
   wakingTabs.delete(tabId);
   activeMediaFrames.delete(tabId);
+  neverFreezeTabs.delete(tabId);
   tabs.delete(tabId);
 });
 
@@ -579,6 +629,7 @@ async function handlePopupMessage(msg) {
   }
 
   const effectiveUrl = entry?.state === "snapshotted" ? entry.url || parsed?.url || "" : tab.url;
+  const pageUrl = normalizeUrl(effectiveUrl);
   const host = hostOf(effectiveUrl);
   const siteKey = host.replace(/^www\./, "");
 
@@ -599,6 +650,28 @@ async function handlePopupMessage(msg) {
     }
     await browser.storage.local.set({ excludedHosts: settings.excludedHosts });
     await updateAllBadges();
+  } else if (msg.type === "setUrlExcluded" && pageUrl) {
+    if (msg.excluded) {
+      if (!matchingUrlRule(pageUrl)) {
+        settings.excludedUrls = [...settings.excludedUrls, pageUrl];
+      }
+      if (entry?.state === "snapshotted") woke = await wakeSnapshot(tabId);
+      else thaw(tabId);
+    } else {
+      settings.excludedUrls = settings.excludedUrls.filter((rule) => !urlMatchesRule(pageUrl, rule));
+    }
+    await browser.storage.local.set({ excludedUrls: settings.excludedUrls });
+    await updateAllBadges();
+  } else if (msg.type === "setTabExcluded" && isSafeUrl(effectiveUrl)) {
+    if (msg.excluded) {
+      neverFreezeTabs.add(tabId);
+      if (entry?.state === "snapshotted") woke = await wakeSnapshot(tabId);
+      else thaw(tabId);
+    } else {
+      neverFreezeTabs.delete(tabId);
+    }
+    tab = await browser.tabs.get(tabId);
+    await updateBadge(woke && isSafeUrl(effectiveUrl) ? { ...tab, url: effectiveUrl } : tab);
   } else if (msg.type === "toggleFreeze") {
     if (entry?.state === "snapshotted") woke = await wakeSnapshot(tabId);
     else if (entry?.state === "frozen") thaw(tabId);
@@ -629,7 +702,9 @@ async function handlePopupMessage(msg) {
 
   const state = entry?.state;
   if (state === "snapshotted") {
-    const snapHost = hostOf(entry.url || parseSnapshotUrl(tab.url)?.url || "");
+    const snapUrl = entry.url || parseSnapshotUrl(tab.url)?.url || "";
+    const snapPageUrl = normalizeUrl(snapUrl);
+    const snapHost = hostOf(snapUrl);
     const snapSiteKey = snapHost.replace(/^www\./, "");
     return {
       kind: "snapshotted",
@@ -637,6 +712,9 @@ async function handlePopupMessage(msg) {
       host: snapHost,
       rule: matchingRule(snapHost),
       siteKey: snapSiteKey,
+      pageUrl: snapPageUrl,
+      urlRule: matchingUrlRule(snapPageUrl),
+      tabExcluded: neverFreezeTabs.has(tabId),
       idleMinutes: idleMinutes(),
       unloadMinutes: unloadMinutes(),
       ...(snapshotBackgroundCount !== undefined ? { snapshotBackgroundCount } : {}),
@@ -652,6 +730,9 @@ async function handlePopupMessage(msg) {
     host,
     rule: matchingRule(host),
     siteKey,
+    pageUrl,
+    urlRule: matchingUrlRule(pageUrl),
+    tabExcluded: neverFreezeTabs.has(tabId),
     idleMinutes: idleMinutes(),
     unloadMinutes: unloadMinutes(),
     ...(snapshotBackgroundCount !== undefined ? { snapshotBackgroundCount } : {}),

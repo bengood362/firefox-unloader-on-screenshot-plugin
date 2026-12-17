@@ -42,6 +42,7 @@
     .dot[data-kind="live"] { background: var(--live); }
     #label { font-weight: 700; }
     #sentence { color: var(--muted); font-size: 13px; }
+    .switches { display: flex; flex-direction: column; gap: 6px; }
     .switch { display: flex; align-items: center; gap: 8px; }
     .actions { display: flex; flex-direction: column; gap: 8px; }
     button {
@@ -73,7 +74,11 @@
       <div id="sentence"></div>
     </div>
   </div>
-  <label id="excludeLabel" class="switch" hidden><input id="exclude" type="checkbox" hidden><span></span></label>
+  <div class="switches">
+    <label id="excludeTabLabel" class="switch" hidden><input id="excludeTab" type="checkbox" hidden><span>Never freeze this tab</span></label>
+    <label id="excludeUrlLabel" class="switch" hidden><input id="excludeUrl" type="checkbox" hidden><span>Never freeze this URL</span></label>
+    <label id="excludeLabel" class="switch" hidden><input id="exclude" type="checkbox" hidden><span></span></label>
+  </div>
   <div class="actions">
     <button id="toggle" type="button" hidden></button>
     <button id="snapshot" type="button" hidden>Snapshot &amp; unload</button>

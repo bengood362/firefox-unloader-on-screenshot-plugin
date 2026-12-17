@@ -58,6 +58,11 @@
     <textarea id="excludedHosts" rows="6" spellcheck="false" placeholder="example.com"></textarea>
     <p class="hint">One hostname per line. Subdomains are included.</p>
   </div>
+  <div class="field">
+    <label for="excludedUrls">Never freeze these URLs</label>
+    <textarea id="excludedUrls" rows="6" spellcheck="false" placeholder="https://example.com/dashboard&#10;https://github.com/org/*"></textarea>
+    <p class="hint">One full URL per line (fragments ignored). End with * to match a URL prefix.</p>
+  </div>
   <script src="options.js"></script>
 </body>
 </html>
